@@ -1,0 +1,58 @@
+{
+  "kit": {
+    "theme": "cyan",
+    "accent": "ff00c8ff"
+  },
+  "qlinkGroups": "rows",
+  "style": {
+    "background": "ff0b101d",
+    "accent": "ff00c8ff",
+    "text": "fff2f6ff",
+    "muted": "ffa8bcd8"
+  },
+  "pages": [
+    {
+      "name": "MAIN",
+      "controls": [
+        { "param": "M:PRES",   "widget": "knob", "polarity": "bipolar" },
+        { "param": "M:WIDE",   "widget": "knob", "polarity": "bipolar" },
+        { "param": "M:GATE",   "widget": "knob", "polarity": "bipolar" },
+        { "param": "M:SPACE",  "widget": "knob", "polarity": "bipolar" },
+        { "param": "Stutter",  "widget": "knob", "overlay": "menu" },
+        { "param": "DuckPmp",  "widget": "knob" },
+        { "param": "GatePat",  "widget": "knob", "overlay": "menu" },
+        { "param": "Out Trim", "widget": "knob", "polarity": "bipolar" }
+      ]
+    },
+    {
+      "name": "SCULPT",
+      "controls": [
+        { "param": "HPF",     "widget": "knob" },
+        { "param": "AirExc",  "widget": "knob" },
+        { "param": "DeEss",   "widget": "knob" },
+        { "param": "Slam",    "widget": "knob" },
+        { "param": "MPitch",  "widget": "knob" },
+        { "param": "Width",   "widget": "knob" },
+        { "param": "MCRadio", "widget": "knob" },
+        { "param": "12Bit",   "widget": "knob" },
+        { "param": "GatePat", "widget": "knob", "overlay": "menu" },
+        { "param": "GateDpt", "widget": "knob" },
+        { "param": "GateSlw", "widget": "knob" },
+        { "param": "Stutter", "widget": "knob", "overlay": "menu" },
+        { "param": "DlyMix",  "widget": "knob" },
+        { "param": "HallDec", "widget": "knob" },
+        { "param": "HallMix", "widget": "knob" },
+        { "param": "DuckPmp", "widget": "knob" }
+      ]
+    },
+    {
+      "name": "SETUP",
+      "controls": [
+        { "param": "DlyDiv",  "widget": "knob", "overlay": "menu" },
+        { "param": "DlyFdbk", "widget": "knob" },
+        { "param": "PreDly",  "widget": "knob" },
+        { "param": "GateRte", "widget": "switch" }
+      ]
+    }
+  ]
+}

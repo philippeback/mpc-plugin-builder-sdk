@@ -1,0 +1,28 @@
+{
+  "name": "EuroVox",
+  "manufacturer": "PhilippeBack",
+  "version": "1.0.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "PAq0",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "shortName": "EuroVox",
+  "knobs": [
+    { "parameter": 1, "label": "M:PRES" },
+    { "parameter": 2, "label": "M:WIDE" },
+    { "parameter": 4, "label": "M:SPACE" }
+  ],
+  "shiftKnobs": [
+    { "parameter": 3, "label": "M:GATE" },
+    { "parameter": 16, "label": "Stutter" },
+    { "parameter": 13, "label": "GatePat" }
+  ],
+  "file32": "VST/eurovox-arm32.so",
+  "file64": "VST/eurovox-arm64.so",
+  "description": "EuroVox: 1990s Eurodance & Vocal Trance processor (Pre/Exciter/Slam, H3000 MicroPitch & S1000 12-Bit, PPQ Stutter & 16-Step Trance Gate, Ducked Ping-Pong & Dattorro Hall).",
+  "author": "PhilippeBack",
+  "url": "",
+  "license": "MIT"
+}
