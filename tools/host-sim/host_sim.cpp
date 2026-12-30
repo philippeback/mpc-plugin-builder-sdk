@@ -958,6 +958,18 @@ static bool b64decode(const std::string& s, std::vector<uint8_t>& out)
     return true;
 }
 
+static bool readLine(FILE* f, std::string& out)
+{
+    out.clear();
+    char buf[4096];
+    while (std::fgets(buf, sizeof(buf), f))
+    {
+        out.append(buf);
+        if (!out.empty() && out.back() == '\n') return true;
+    }
+    return !out.empty();
+}
+
 // state: lines on stdin, answers on stdout (one per line), so no JSON parser is needed here.
 //   BUILD <plain value per parameter, in order>   ->  CHUNK <base64 of effGetChunk(0) after setting those values>
 //   READ <base64 chunk>                          ->  VALUES <plain value per parameter after effSetChunk(0, chunk)>
@@ -994,9 +1006,10 @@ static int runState(const std::string& path)
         if (n > 0 && ptr) base.assign((const uint8_t*)ptr, (const uint8_t*)ptr + n);
     }
     const int numParams = e->numParams;
-    int status = 0;
     std::string text;
-    while (std::getline(std::cin, text))
+    int status = 0;
+    // Lines can be long (a chunk is a few KB); readLine avoids POSIX-only getline().
+    while (readLine(stdin, text))
     {
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
         if (text.empty()) continue;

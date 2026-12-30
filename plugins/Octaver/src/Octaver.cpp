@@ -122,12 +122,13 @@ enum EngineMode { kEngAnalog = 0, kEngPoly = 1, kEngFuzz = 2, kEngHybrid = 3, kE
 enum RangeMode  { kRangeFull = 0, kRangeLow250 = 1, kRangeLow450 = 2, kRangeSplit = 3 };
 
 // Pitch ratios for Harm Int choices: +5th, +2 Oct, +12th, -4th, Sub 5th, Detune
+// Just-intonation ratios so stacked voices lock phase with synth harmonics
 static constexpr float kHarmRatios[6] = {
-    1.49830708f, // +7 st  (Perfect 5th up)
-    4.00000000f, // +24 st (+2 Octaves)
-    2.99661415f, // +19 st (Octave + 5th)
-    0.74915354f, // -5 st  (Perfect 4th down)
-    0.33370996f, // -19 st (Sub-Octave + 5th down)
+    1.50000000f, // +7 st  (Perfect 5th up, 3:2)
+    4.00000000f, // +24 st (+2 Octaves, 4:1)
+    3.00000000f, // +19 st (Octave + 5th, 3:1)
+    0.75000000f, // -5 st  (Perfect 4th down, 3:4)
+    0.33333333f, // -19 st (Sub-Octave + 5th down, 1:3)
     1.00000000f  //  0 st  (Unison Detune Chorus)
 };
 
@@ -153,7 +154,7 @@ public:
         addParam(mpc::floatParam ("drive",      "Drive",        0.0f, 100.0f,  15.0f,  "%",  0));
         addParam(mpc::logParam   ("sub_tone",   "Sub Tone",    80.0f, 2500.0f, 420.0f, "Hz", 0));
         addParam(mpc::logParam   ("hi_tone",    "Hi Tone",    800.0f, 16000.0f, 6800.0f, "Hz", 0));
-        addParam(mpc::floatParam ("detune",     "Detune",       0.0f, 50.0f,    8.0f,  "ct", 0));
+        addParam(mpc::floatParam ("detune",     "Detune",       0.0f, 50.0f,    0.0f,  "ct", 0));
         addParam(mpc::floatParam ("swell",      "Swell",        0.0f, 500.0f,   0.0f,  "ms", 0));
         addParam(mpc::floatParam ("dry",        "Dry",          0.0f, 100.0f,  75.0f,  "%",  0));
         addParam(mpc::floatParam ("mix",        "Mix",          0.0f, 100.0f, 100.0f,  "%",  0));
@@ -533,10 +534,12 @@ public:
             float hmL = 0.0f, hmR = 0.0f;
 
             // Analog tracker (runs for Analog, Fuzz, Hybrid, Synth)
+            // Pass single channel (subInL) on stereo inputs to prevent comb-filtering cancellations
             float anSub2 = 0.0f, anSub1 = 0.0f, anRinger = 0.0f;
             if (needAnalog)
             {
-                analog_.tickTracker(subInMono, hiInMono, subShape, gateGain_, anSub2, anSub1, anRinger);
+                const float trackerSub = (ctx.numInputs > 1) ? subInL : subInMono;
+                analog_.tickTracker(trackerSub, hiInMono, subShape, gateGain_, anSub2, anSub1, anRinger);
             }
 
             // ---- Engine Dispatch ----
@@ -754,7 +757,10 @@ public:
         // Direct user edit on base parameter: back-solve baseline so returning macros to 0% keeps edit
         if (index > 0 && index < kNumBaseParams)
         {
-            baseParams_[index] = clampParam(index, plainValue - macroDelta(index));
+            const float base = isLogMacroParam(index)
+                ? (plainValue / std::max(1.0e-6f, macroScale(index)))
+                : (plainValue - macroDelta(index));
+            baseParams_[index] = clampParam(index, base);
             return;
         }
 
@@ -853,6 +859,40 @@ private:
         }
     }
 
+    static bool isLogMacroParam(int idx)
+    {
+        return idx == kSubTone || idx == kHiTone || idx == kEnvDecay ||
+               idx == kModRate || idx == kShimTime;
+    }
+
+    // Returns multiplicative (octave/log) macro scale for frequency/time parameters
+    float macroScale(int idx) const
+    {
+        const float mSub    = get(kMacroSub)    * 0.01f;
+        const float mUpper  = get(kMacroUpper)  * 0.01f;
+        const float mFilt   = get(kMacroFilt)   * 0.01f;
+        const float mSwell  = get(kMacroSwell)  * 0.01f;
+        const float mRotary = get(kMacroRotary) * 0.01f;
+        const float mSpace  = get(kMacroSpace)  * 0.01f;
+        const float mStasis = get(kMacroStasis) * 0.01f;
+
+        switch (idx)
+        {
+            case kSubTone:
+                return std::pow(2.0f, (mSub >= 0.0f ? -0.65f : -1.0f) * mSub);
+            case kHiTone:
+                return std::pow(2.0f, (mUpper >= 0.0f ? 1.1f : 1.0f) * mUpper + (mFilt < 0.0f ? 0.65f * mFilt : 0.0f));
+            case kEnvDecay:
+                return std::pow(2.0f, 0.68f * std::max(0.0f, mFilt) + (mSwell < 0.0f ? 1.0f * mSwell : 0.0f));
+            case kModRate:
+                return std::pow(2.0f, 2.0f * std::max(0.0f, mRotary));
+            case kShimTime:
+                return std::pow(2.0f, 0.85f * std::max(0.0f, mSpace) + 0.45f * std::max(0.0f, mStasis));
+            default:
+                return 1.0f;
+        }
+    }
+
     // Returns additive macro delta for parameter idx based on current macro positions (-1..+1)
     float macroDelta(int idx) const
     {
@@ -880,25 +920,19 @@ private:
             case kHarm:      return (mUpper >= 0.0f ? 50.0f : 65.0f) * mUpper;
             case kSubShape:  return 30.0f * mSub + (mFuzz >= 0.0f ? 55.0f : 45.0f) * mFuzz;
             case kDrive:     return (mFuzz >= 0.0f ? 65.0f : 50.0f) * mFuzz + 18.0f * std::max(0.0f, mFilt) + 14.0f * posRot;
-            case kSubTone:   return (mSub >= 0.0f ? -180.0f : -400.0f) * mSub;
-            case kHiTone:    return (mUpper >= 0.0f ? 4500.0f : 3800.0f) * mUpper + (mFilt < 0.0f ? 2500.0f * mFilt : 0.0f);
             case kDetune:    return 16.0f * std::max(0.0f, mSwell) + 30.0f * mSpace - 20.0f * negRot;
-            case kSwell:     return (mSwell >= 0.0f ? 340.0f : 300.0f) * mSwell + 150.0f * std::max(0.0f, mStasis);
-            case kDry:       return (mSwell >= 0.0f ? -55.0f : -30.0f) * mSwell;
+            case kSwell:     return (mSwell >= 0.0f ? 340.0f : 300.0f) * mSwell;
+            case kDry:       return (mSwell >= 0.0f ? -55.0f : -30.0f) * mSwell - 35.0f * std::max(0.0f, mStasis);
             case kWidth:     return 55.0f * std::max(0.0f, mUpper) + 55.0f * posRot + (mSpace >= 0.0f ? 85.0f : 95.0f) * mSpace + 50.0f * std::max(0.0f, mStasis);
-            case kResonance: return (mFilt >= 0.0f ? 48.0f : -35.0f) * mFilt;
+            case kResonance: return (mFilt >= 0.0f ? 48.0f : 35.0f) * mFilt;
             case kEnvFilt:   return 75.0f * mFilt;
-            case kEnvDecay:  return 60.0f * std::max(0.0f, mFilt) + (mSwell < 0.0f ? 70.0f * mSwell : 0.0f);
             case kTilt:      return -2.5f * mSub + 1.2f * mUpper;
-            case kFuzzBias:  return 45.0f * mFuzz;
+            case kFuzzBias:  return 45.0f * posFuzz;
             case kFuzzScoop: return (mFuzz >= 0.0f ? 45.0f : 40.0f) * mFuzz;
             case kGate:      return mStasis < 0.0f ? -14.0f * mStasis : 0.0f;
             case kTightness: return -35.0f * mSwell - 25.0f * mSpace - 35.0f * std::min(0.0f, mStasis);
-            case kFine:      return 8.0f * mSpace;
-            case kModRate:   return 4.2f * posRot;
             case kModDepth:  return (mRotary >= 0.0f ? 78.0f : 70.0f) * mRotary;
             case kShimmer:   return 45.0f * mUpper + 38.0f * std::max(0.0f, mSwell) + (mSpace >= 0.0f ? 52.0f : 60.0f) * mSpace + (mStasis >= 0.0f ? 45.0f : 65.0f) * mStasis;
-            case kShimTime:  return 110.0f * std::max(0.0f, mSpace);
             default:         return 0.0f;
         }
     }
@@ -909,13 +943,27 @@ private:
             kVolume, kSub2, kSub1, kOct1, kHarm, kSubShape, kDrive,
             kSubTone, kHiTone, kDetune, kSwell, kDry, kWidth,
             kResonance, kEnvFilt, kEnvDecay, kTilt, kFuzzBias, kFuzzScoop,
-            kGate, kTightness, kFine, kModRate, kModDepth, kShimmer, kShimTime
+            kGate, kTightness, kModRate, kModDepth, kShimmer, kShimTime
         };
         applyingMacros_ = true;
         for (int idx : kTargets)
         {
-            const float val = clampParam(idx, baseParams_[idx] + macroDelta(idx));
+            const float raw = isLogMacroParam(idx)
+                ? baseParams_[idx] * macroScale(idx)
+                : baseParams_[idx] + macroDelta(idx);
+            const float val = clampParam(idx, raw);
             set(idx, val);
+        }
+        // ROTARY macro >= +10% forces Rotary (1) & Free sync (0); otherwise restores baseline
+        if (get(kMacroRotary) >= 10.0f)
+        {
+            set(kModMode, 1.0f);
+            set(kModSync, 0.0f);
+        }
+        else
+        {
+            set(kModMode, baseParams_[kModMode]);
+            set(kModSync, baseParams_[kModSync]);
         }
         // STASIS macro latches Freeze > +35%, forces Off < -25%, else baseline
         const float stasis = get(kMacroStasis);

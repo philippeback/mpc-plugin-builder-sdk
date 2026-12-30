@@ -181,7 +181,7 @@ public:
         const float dMin = 4.0f;
         const float maxSafe = (float)(rb.size() - 12);
         const float W = clamp(windowSamples, 128.0f, maxSafe * 0.55f);
-        const int searchMax = clamp((int)(W * 0.10f), 16, 128);
+        const int searchMax = clamp((int)(W * 0.10f), 16, 64);
 
         // --- Left (or locked stereo) ---
         {
@@ -303,8 +303,7 @@ private:
         float bestScore = -1.0e30f;
         int bestOff = 0;
 
-        for (int off = lo; off <= hi; off += 4)
-        {
+        auto scoreOffset = [&](int off) -> float {
             const int candBase = (int)dNom + off;
             float dot = 0.0f;
             float candEnergy = 1.0e-7f;
@@ -316,7 +315,25 @@ private:
                 candEnergy += c * c;
             }
             // Normalized correlation favors phase match regardless of tiny level slope
-            const float score = dot / std::sqrt(candEnergy);
+            return dot / std::sqrt(candEnergy);
+        };
+
+        // Coarse search (step 4) within +-64 samples
+        for (int off = lo; off <= hi; off += 4)
+        {
+            const float score = scoreOffset(off);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestOff = off;
+            }
+        }
+        // Fine 1-sample refinement around best coarse match to eliminate grain-wrap ripple
+        const int fineLo = std::max(lo, bestOff - 3);
+        const int fineHi = std::min(hi, bestOff + 3);
+        for (int off = fineLo; off <= fineHi; ++off)
+        {
+            const float score = scoreOffset(off);
             if (score > bestScore)
             {
                 bestScore = score;
@@ -534,8 +551,8 @@ public:
 
     void updateBlock(float tightness01, float subShape01, float envDecayMs, float glideMs)
     {
-        // Pre-filter isolates fundamental: 260 Hz (rock-solid bass) -> 1050 Hz (fast lead)
-        const float trackCut = 260.0f + tightness01 * 790.0f;
+        // Pre-filter isolates fundamental: 180 Hz (rock-solid bass) -> 220 Hz (rejects upper-partial beating)
+        const float trackCut = 180.0f + tightness01 * 40.0f;
         preLp1_.set(trackCut, 0.15f);
         preLp2_.set(trackCut, 0.15f);
         envRel_ = onePoleCoeff(clamp(envDecayMs, 20.0f, 600.0f), sr_);
@@ -563,7 +580,7 @@ public:
         f = preLp2_.process(f, SVF::Mode::Lowpass);
 
         ++samplesSinceEdge_;
-        const float hyst = std::max(0.0022f, 0.16f * env_);
+        const float hyst = std::max(0.003f, 0.16f * env_);
         const int minPer = std::max(12, (int)(sr_ / 1100.0f));
         const int maxPer = (int)(sr_ / 26.0f);
 
