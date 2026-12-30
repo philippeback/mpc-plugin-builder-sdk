@@ -103,6 +103,23 @@ class Canvas:
         self.buf[idx + 2] = int(min(255, max(0, (b * sa + self.buf[idx + 2] * k) * inv + 0.5)))
         self.buf[idx + 3] = int(min(255, max(0, out_a * 255.0 + 0.5)))
 
+    def add_px(self, x, y, r, g, b, strength):
+        if x < 0 or y < 0 or x >= self.w or y >= self.h or strength <= 0.0:
+            return
+        idx = (y * self.w + x) * 4
+        if self.buf[idx + 3] == 0:
+            # Allow soft bloom halo onto transparent background
+            a = int(min(255, max(0, strength * 255.0 + 0.5)))
+            self.buf[idx]     = int(min(255, max(0, r + 0.5)))
+            self.buf[idx + 1] = int(min(255, max(0, g + 0.5)))
+            self.buf[idx + 2] = int(min(255, max(0, b + 0.5)))
+            self.buf[idx + 3] = a
+            return
+        self.buf[idx]     = int(min(255, max(0, self.buf[idx]     + r * strength + 0.5)))
+        self.buf[idx + 1] = int(min(255, max(0, self.buf[idx + 1] + g * strength + 0.5)))
+        self.buf[idx + 2] = int(min(255, max(0, self.buf[idx + 2] + b * strength + 0.5)))
+        self.buf[idx + 3] = int(min(255, max(self.buf[idx + 3], strength * 255.0 + 0.5)))
+
     def fill_rect(self, x0, y0, w, h, color):
         r, g, b, a = color
         xa = max(0, int(x0))
@@ -457,6 +474,516 @@ def gen_bg_setup(out_dir):
 SWEEP = math.radians(270.0)
 
 
+# ---------------------------------------------------------------------------
+# Bespoke EuroVox Bank 0 Macro FilmStrips (132 x 132 x 29 = 3828 px <= 4096)
+# ---------------------------------------------------------------------------
+MACRO_SIZE = 132
+MACRO_FRAMES = 29
+
+# Per-macro palette: (pos_rgb, pos_hi_rgb, neg_rgb, neg_hi_rgb, label_argb)
+MACRO_SPECS = [
+    # 0: M:PRES  — Condenser Mic + Air Sheen Crown (ASOT Electric Azure / Warm Amber)
+    {
+        "strip": "euro_macro_0.png",
+        "key": "knobMacro0",
+        "param_name": "M:PRES",
+        "param_idx": 1,
+        "pos": (0, 200, 255, 255),
+        "pos_hi": (148, 244, 255, 255),
+        "neg": (232, 136, 26, 255),
+        "neg_hi": (255, 208, 118, 255),
+        "val_argb": "ff4ad8ff",
+        "focus_argb": "ff00c8ff",
+    },
+    # 1: M:WIDE  — Stereo MicroPitch Orbit Rings + Wing Chevrons (Armada Gold / Cobalt)
+    {
+        "strip": "euro_macro_1.png",
+        "key": "knobMacro1",
+        "param_name": "M:WIDE",
+        "param_idx": 2,
+        "pos": (255, 174, 32, 255),
+        "pos_hi": (255, 234, 140, 255),
+        "neg": (46, 152, 255, 255),
+        "neg_hi": (140, 212, 255, 255),
+        "val_argb": "ffffc24d",
+        "focus_argb": "ffffb020",
+    },
+    # 2: M:GATE  — Trance Gate Chopper Bars + Slew Snap (Armind Rose / Soft Cyan)
+    {
+        "strip": "euro_macro_2.png",
+        "key": "knobMacro2",
+        "param_name": "M:GATE",
+        "param_idx": 3,
+        "pos": (255, 46, 122, 255),
+        "pos_hi": (255, 158, 198, 255),
+        "neg": (0, 188, 242, 255),
+        "neg_hi": (136, 234, 255, 255),
+        "val_argb": "ffff6ea4",
+        "focus_argb": "ffff2e7a",
+    },
+    # 3: M:SPACE — Dattorro Hall Ripples + Ping-Pong Echo Orbs (Ice Aqua / Armada Gold)
+    {
+        "strip": "euro_macro_3.png",
+        "key": "knobMacro3",
+        "param_name": "M:SPACE",
+        "param_idx": 4,
+        "pos": (0, 226, 255, 255),
+        "pos_hi": (184, 248, 255, 255),
+        "neg": (244, 164, 34, 255),
+        "neg_hi": (255, 222, 132, 255),
+        "val_argb": "ff78f0ff",
+        "focus_argb": "ff22e6ff",
+    },
+]
+
+
+def _smoothstep(e0, e1, x):
+    if abs(e1 - e0) < 1e-6:
+        return 0.0 if x < e0 else 1.0
+    t = max(0.0, min(1.0, (x - e0) / (e1 - e0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _draw_glow_arc(canvas, cx, cy, r_in, r_out, a_from, a_to, color, hi_color, glow_str):
+    if a_to < a_from:
+        a_from, a_to = a_to, a_from
+    if a_to - a_from < 1e-4:
+        return
+    r_mid = 0.5 * (r_in + r_out)
+    pad = 6.5
+    x0 = max(0, int(math.floor(cx - r_out - pad)))
+    y0 = max(0, int(math.floor(cy - r_out - pad)))
+    x1 = min(canvas.w, int(math.ceil(cx + r_out + pad)) + 1)
+    y1 = min(canvas.h, int(math.ceil(cy + r_out + pad)) + 1)
+    cap_r = 0.5 * (r_out - r_in)
+    ax0, ay0 = cx + r_mid * math.sin(a_from), cy - r_mid * math.cos(a_from)
+    ax1, ay1 = cx + r_mid * math.sin(a_to),   cy - r_mid * math.cos(a_to)
+
+    for y in range(y0, y1):
+        py = y + 0.5
+        dy = py - cy
+        for x in range(x0, x1):
+            px = x + 0.5
+            dx = px - cx
+            d = math.hypot(dx, dy)
+            if d < r_in - pad or d > r_out + pad:
+                continue
+            ang = math.atan2(dx, -dy)
+            if (a_from <= ang <= a_to or
+                    (a_to > math.pi and ang + 2.0 * math.pi <= a_to) or
+                    (a_from < -math.pi and ang - 2.0 * math.pi >= a_from)):
+                sd = max(d - r_out, r_in - d)
+            else:
+                sd = min(math.hypot(px - ax0, py - ay0), math.hypot(px - ax1, py - ay1)) - cap_r
+            if sd < 5.5 and glow_str > 0.01:
+                g = max(0.0, 1.0 - max(0.0, sd) / 5.5)
+                g = g * g * 0.34 * glow_str
+                canvas.add_px(x, y, color[0], color[1], color[2], g)
+            if sd < 0.5:
+                cov = 1.0 if sd <= -0.5 else (0.5 - sd)
+                # Subtle brighter ridge along ring midline
+                core_t = max(0.0, 1.0 - abs(d - r_mid) / max(0.5, cap_r))
+                c = mix(color, hi_color, core_t * 0.48)
+                canvas.blend_px(x, y, c[0], c[1], c[2], int(255 * cov))
+
+
+def _blend_well_masked(dst, src, cx, cy, mask_r):
+    """Composite src icon layer clipped smoothly inside circular well r <= mask_r."""
+    for y in range(dst.h):
+        py = y + 0.5
+        dy = py - cy
+        row_i = y * dst.w * 4
+        for x in range(dst.w):
+            a = src.buf[row_i + x * 4 + 3]
+            if a == 0:
+                continue
+            px = x + 0.5
+            d = math.hypot(px - cx, dy)
+            if d >= mask_r + 0.8:
+                continue
+            m = _smoothstep(mask_r + 0.8, mask_r - 0.8, d)
+            dst.blend_px(x, y, src.buf[row_i + x * 4], src.buf[row_i + x * 4 + 1], src.buf[row_i + x * 4 + 2], int(a * m))
+
+
+def _draw_capsule_glow(canvas, x0, y0, x1, y1, width, color, glow_str=0.0, glow_rad=4.5):
+    if glow_str > 0.01:
+        vx, vy = x1 - x0, y1 - y0
+        ll = vx * vx + vy * vy or 1.0
+        half_w = width * 0.5
+        pad = half_w + glow_rad + 1.0
+        xa = max(0, int(math.floor(min(x0, x1) - pad)))
+        ya = max(0, int(math.floor(min(y0, y1) - pad)))
+        xb = min(canvas.w, int(math.ceil(max(x0, x1) + pad)) + 1)
+        yb = min(canvas.h, int(math.ceil(max(y0, y1) + pad)) + 1)
+        for y in range(ya, yb):
+            py = y + 0.5
+            for x in range(xa, xb):
+                px = x + 0.5
+                t = max(0.0, min(1.0, ((px - x0) * vx + (py - y0) * vy) / ll))
+                sd = math.hypot(px - (x0 + vx * t), py - (y0 + vy * t)) - half_w
+                if 0.0 <= sd < glow_rad:
+                    g = 1.0 - sd / glow_rad
+                    canvas.add_px(x, y, color[0], color[1], color[2], g * g * 0.40 * glow_str)
+    canvas.draw_capsule(x0, y0, x1, y1, width, color)
+
+
+def _draw_ellipse_ring(canvas, ecx, ecy, rx, ry, thick, color, glow_str=0.0):
+    pad = thick + (5.0 if glow_str > 0.01 else 1.5)
+    xa = max(0, int(math.floor(ecx - rx - pad)))
+    ya = max(0, int(math.floor(ecy - ry - pad)))
+    xb = min(canvas.w, int(math.ceil(ecx + rx + pad)) + 1)
+    yb = min(canvas.h, int(math.ceil(ecy + ry + pad)) + 1)
+    inv_rx = 1.0 / max(1.0, rx)
+    inv_ry = 1.0 / max(1.0, ry)
+    scale_d = min(rx, ry)
+    half_t = thick * 0.5
+    for y in range(ya, yb):
+        py = y + 0.5
+        ny = (py - ecy) * inv_ry
+        for x in range(xa, xb):
+            px = x + 0.5
+            nx = (px - ecx) * inv_rx
+            # Normalized ellipse distance approximation scaled to pixels
+            e = math.hypot(nx, ny)
+            if e < 1e-4:
+                continue
+            grad = math.hypot(nx * inv_rx, ny * inv_ry)
+            dist = abs(e - 1.0) * (e / grad) if grad > 1e-6 else abs(e - 1.0) * scale_d
+            sd = dist - half_t
+            if glow_str > 0.01 and sd < 4.5:
+                g = max(0.0, 1.0 - max(0.0, sd) / 4.5)
+                canvas.add_px(x, y, color[0], color[1], color[2], g * g * 0.36 * glow_str)
+            if sd < 0.5:
+                cov = 1.0 if sd <= -0.5 else (0.5 - sd)
+                canvas.blend_px(x, y, color[0], color[1], color[2], int(color[3] * cov))
+
+
+def _render_macro_emblem(macro_idx, m, active_col, active_hi, cx, cy, size):
+    """Render the unique animated inner centerpiece icon for EuroVox macro 0..3."""
+    icon = Canvas(size, size, (0, 0, 0, 0))
+    act = 0.5 + 0.5 * m          # 0..1 across full bipolar sweep
+    pos = max(0.0, m)            # 0..1 positive half
+    neg = max(0.0, -m)           # 0..1 negative half
+    mag = abs(m)
+    metal_hi = (166, 188, 220, 255)
+    metal_mid = (72, 92, 128, 255)
+    metal_dk = (28, 40, 62, 255)
+
+    if macro_idx == 0:
+        # M:PRES — Studio Condenser Mic + Radiating Air Sheen Crown + HPF Rise Line
+        # Soft radiating crown rays over capsule top
+        n_rays = 7
+        for i in range(n_rays):
+            ang = math.radians(-84.0 + i * (168.0 / (n_rays - 1)))
+            r_in = 17.5
+            r_out = 21.0 + 18.0 * (act ** 0.85) * (1.0 - 0.16 * abs(i - 3) / 3.0)
+            x0 = cx + math.sin(ang) * r_in
+            y0 = (cy - 4.0) - math.cos(ang) * r_in
+            x1 = cx + math.sin(ang) * r_out
+            y1 = (cy - 4.0) - math.cos(ang) * r_out
+            ray_col = mix((84, 72, 58, 175), active_col, 0.25 + 0.75 * act)
+            ray_col = with_alpha(ray_col, 115 + 140 * act)
+            _draw_capsule_glow(icon, x0, y0, x1, y1, 1.8 + 1.1 * pos, ray_col, glow_str=0.25 + 0.85 * pos, glow_rad=4.0)
+
+        # Air halo arch wrapping capsule crown
+        if act > 0.18:
+            _draw_glow_arc(icon, cx, cy - 4.0, 17.0, 18.8 + 0.8 * pos,
+                           math.radians(-100), math.radians(100),
+                           with_alpha(active_col, int(90 + 150 * act)), active_hi, 0.2 + 0.75 * pos)
+
+        # Shockmount U-cradle & stand post
+        _draw_glow_arc(icon, cx, cy - 1.0, 14.2, 16.8, math.radians(105), math.radians(255), metal_hi, PAL["ice"], 0.0)
+        icon.draw_capsule(cx, cy + 16.0, cx, cy + 26.5, 3.0, metal_hi)
+        icon.draw_capsule(cx - 10.0, cy + 26.5, cx + 10.0, cy + 26.5, 2.8, metal_hi)
+
+        # Subtle rising HPF contour flanking the mic base (kept inside well)
+        hpf_x = cx - 25.0 + 7.5 * act
+        hpf_col = with_alpha(active_col if m >= 0 else PAL["gold"], 120 + 110 * mag)
+        icon.draw_capsule(cx - 26.0, cy + 24.5, hpf_x, cy + 24.5, 1.5, with_alpha(PAL["silver"], 80))
+        icon.draw_capsule(hpf_x, cy + 24.5, hpf_x + 6.0, cy + 19.0, 1.7, hpf_col)
+        icon.draw_capsule(hpf_x + 6.0, cy + 19.0, cx + 26.0, cy + 19.0, 1.3, with_alpha(PAL["silver"], 60))
+
+        # Condenser microphone pill body
+        cap_w, cap_h = 20.0, 30.0
+        cap_x, cap_y = cx - cap_w * 0.5, cy - 19.0
+        icon.draw_rrect(cap_x, cap_y, cap_w, cap_h, 9.5,
+                        lambda px, py: mix(metal_hi, metal_dk, (px - cap_x) / cap_w * 0.85))
+        # Inner luminous capsule filament core
+        fil_col = mix((105, 86, 62, 255), active_hi, 0.25 + 0.75 * act)
+        fil_alpha = int(120 + 135 * act)
+        icon.draw_rrect(cx - 5.2, cy - 14.5, 10.4, 15.0, 5.0, with_alpha(fil_col, fil_alpha))
+        # Horizontal machined grille slats across upper headbasket
+        for g in range(4):
+            gy = cy - 13.0 + g * 4.0
+            icon.fill_rect(cx - 7.5, gy, 15.0, 1.4, (14, 22, 38, 220))
+        # Lower collar band + crisp outline
+        icon.fill_rect(cap_x + 1.0, cy + 2.0, cap_w - 2.0, 2.0, with_alpha(active_col, 190))
+        icon.draw_rrect_outline(cap_x, cap_y, cap_w, cap_h, 9.5, 1.6, mix(metal_hi, active_hi, 0.30 + 0.45 * pos))
+
+    elif macro_idx == 1:
+        # M:WIDE — Twin Detuned Stereo MicroPitch Rings + Armada Wing Chevrons
+        # Subtle horizon guideline
+        icon.draw_capsule(cx - 38.0, cy, cx + 38.0, cy, 1.2, with_alpha(PAL["silver"], 52))
+
+        spread = 2.8 + 13.5 * act          # horizontal center shift per ring
+        rx = 11.0 + 7.2 * act              # ellipse width grows as sound widens
+        ry = 17.0 + 2.2 * act
+        left_col = mix(active_col, (255, 214, 112, 255), 0.35 * pos) if m >= 0 else active_col
+        right_col = active_hi if m >= 0 else active_col
+        glow = 0.22 + 0.85 * act
+
+        _draw_ellipse_ring(icon, cx - spread, cy, rx, ry, 2.3 + 0.7 * pos, with_alpha(left_col, int(145 + 110 * act)), glow)
+        _draw_ellipse_ring(icon, cx + spread, cy, rx, ry, 2.3 + 0.7 * pos, with_alpha(right_col, int(145 + 110 * act)), glow)
+
+        # Crisp L / R Armada Wing Chevrons pushing outward
+        wing_dx = 14.0 + 17.0 * act
+        wing_h = 10.0 + 6.0 * act
+        wing_w = 5.5 + 3.0 * act
+        wcol = with_alpha(active_hi, int(130 + 125 * act))
+        _draw_capsule_glow(icon, cx - wing_dx, cy, cx - wing_dx + wing_w, cy - wing_h, 2.0, wcol, 0.45 * act, 3.8)
+        _draw_capsule_glow(icon, cx - wing_dx, cy, cx - wing_dx + wing_w, cy + wing_h, 2.0, wcol, 0.45 * act, 3.8)
+        _draw_capsule_glow(icon, cx + wing_dx, cy, cx + wing_dx - wing_w, cy - wing_h, 2.0, wcol, 0.45 * act, 3.8)
+        _draw_capsule_glow(icon, cx + wing_dx, cy, cx + wing_dx - wing_w, cy + wing_h, 2.0, wcol, 0.45 * act, 3.8)
+
+        # Harmonic grit spark ticks above/below wide field when pushed positive
+        if pos > 0.2:
+            sp_r = 21.0 + 9.0 * pos
+            scol = with_alpha(active_hi, int(210 * pos))
+            for sy in (-1.0, 1.0):
+                icon.draw_capsule(cx, cy + sy * (sp_r - 3.0), cx, cy + sy * (sp_r + 3.0), 1.6, scol)
+                icon.draw_capsule(cx - 8.0 * pos, cy + sy * (sp_r - 1.5), cx - 8.0 * pos, cy + sy * (sp_r + 1.5), 1.3, with_alpha(active_col, int(170 * pos)))
+                icon.draw_capsule(cx + 8.0 * pos, cy + sy * (sp_r - 1.5), cx + 8.0 * pos, cy + sy * (sp_r + 1.5), 1.3, with_alpha(active_col, int(170 * pos)))
+
+        # Center mono vocal anchor core
+        icon.draw_circle(cx, cy, 5.8, metal_dk)
+        icon.draw_circle(cx, cy, 4.2 + 0.8 * pos, mix(active_col, PAL["ice"], 0.45 + 0.35 * act))
+        icon.draw_circle(cx, cy, 1.8, PAL["ice"])
+
+    elif macro_idx == 2:
+        # M:GATE — Rhythmic Trance-Gate Chopper Bars + Top/Bottom Rails
+        rail_y_top = cy - 23.0
+        rail_y_bot = cy + 23.0
+        rail_col = mix(metal_mid, active_col, 0.16 + 0.30 * pos)
+        icon.draw_capsule(cx - 30.0, rail_y_top, cx + 30.0, rail_y_top, 1.6, rail_col)
+        icon.draw_capsule(cx - 30.0, rail_y_bot, cx + 30.0, rail_y_bot, 1.6, rail_col)
+
+        # Smooth transition from flat open sustain ribbon (-100%) -> pulse (0%) -> razor trance chop (+100%)
+        if neg > 0.05:
+            rib_h = 15.0 + 4.0 * neg
+            rib_a = int(165 * (neg ** 0.75))
+            icon.draw_rrect(cx - 28.5, cy - rib_h * 0.5, 57.0, rib_h, 4.5, with_alpha(active_col, rib_a))
+            if neg > 0.35:
+                icon.draw_capsule(cx - 24.0, cy, cx + 24.0, cy, 1.8, with_alpha(active_hi, int(190 * neg)))
+
+        # 5 chopper bars: fade cleanly into the open ribbon when neg -> 1, sharpen into pillars as act -> 1
+        xs = [-24.0, -12.0, 0.0, 12.0, 24.0]
+        corner_r = 4.2 - 3.0 * act    # smooth rounded slew (-) -> razor square chop (+)
+        bar_vis = _smoothstep(0.0, 0.48, act)
+        if bar_vis > 0.02:
+            for idx, dx in enumerate(xs):
+                bx = cx + dx
+                is_open_step = (idx % 2 == 0)
+                if is_open_step:
+                    half_h = 8.0 + 12.5 * act
+                    col_fill = mix(with_alpha(active_col, 165), active_col, act)
+                    col_fill = with_alpha(col_fill, int(col_fill[3] * bar_vis))
+                    bar_glow = (0.20 + 0.90 * pos) * bar_vis
+                    bw = 7.4 + 1.4 * pos
+                    top_y = cy - half_h
+                    icon.draw_rrect(bx - bw * 0.5, top_y, bw, half_h * 2.0, max(1.0, corner_r),
+                                    lambda px, py, cf=col_fill, ah=active_hi, bv=bar_vis, ty=top_y, hh=half_h:
+                                    with_alpha(mix(ah, cf, min(1.0, abs(py - (ty + hh)) / max(1.0, hh)) * 0.65),
+                                               int(cf[3] * (0.85 + 0.15 * bv))))
+                    if pos > 0.15:
+                        _draw_capsule_glow(icon, bx - bw * 0.42, top_y + 1.0, bx + bw * 0.42, top_y + 1.0, 1.5,
+                                           with_alpha(PAL["ice"], int(225 * pos)), bar_glow * 0.75, 3.8)
+                        _draw_capsule_glow(icon, bx - bw * 0.42, cy + half_h - 1.0, bx + bw * 0.42, cy + half_h - 1.0, 1.5,
+                                           with_alpha(active_hi, int(200 * pos)), bar_glow * 0.6, 3.2)
+                else:
+                    half_h = 8.0 * (1.0 - act) + 2.2
+                    bw = 7.0
+                    c_even = (48, 28, 48, int(190 * bar_vis)) if act > 0.65 else with_alpha(active_col, int((135 - 70 * act) * bar_vis))
+                    icon.draw_rrect(bx - bw * 0.5, cy - half_h, bw, half_h * 2.0, max(0.8, corner_r * 0.7), c_even)
+
+        # Center hairline axis ticking through cut gaps
+        icon.draw_capsule(cx - 29.0, cy, cx + 29.0, cy, 1.0, with_alpha(PAL["ice"], int(32 + 40 * pos)))
+
+    else:
+        # M:SPACE — Concentric Dattorro Hall Ripples + Curved Ping-Pong Echo Orbs
+        core_y = cy + 2.0
+        # 4 expanding cathedral ripples (visible progressively as act increases)
+        for ri in range(4):
+            thresh = ri * 0.22
+            if act > thresh:
+                vis = min(1.0, (act - thresh) / 0.40)
+                rad = 8.5 + ri * 7.6 + 2.4 * act
+                thick = max(1.1, 2.2 - ri * 0.30)
+                ring_col = with_alpha(mix(active_col, active_hi, 0.30 if ri == 0 else 0.0),
+                                      int((195 - ri * 34) * vis))
+                _draw_ellipse_ring(icon, cx, core_y, rad, rad * 0.88, thick, ring_col,
+                                   glow_str=(0.65 - ri * 0.14) * vis * (0.35 + 0.65 * pos))
+
+        # Subtle curved ping-pong throw arc
+        _draw_glow_arc(icon, cx, core_y + 18.0, 29.0, 30.6, math.radians(-58), math.radians(58),
+                       with_alpha(active_col, int(60 + 135 * act)), active_hi, 0.20 * act)
+
+        # Counter-bouncing Ping-Pong echo orbs flanking outward along the throw arc
+        dx_orb = 6.0 + 20.5 * act
+        dy_orb = -10.5 + (dx_orb * dx_orb) / 145.0
+        orb_r = 3.2 + 2.0 * act
+        for sgn in (-1.0, 1.0):
+            ox, oy = cx + sgn * dx_orb, core_y + dy_orb
+            if pos > 0.25:
+                gx, gy = cx + sgn * (dx_orb + 7.5 * pos), core_y + dy_orb + 2.6 * pos
+                icon.draw_circle(gx, gy, 1.9 + 0.8 * pos, with_alpha(active_col, int(175 * pos)))
+            # Soft bloom around echo orb
+            icon.draw_circle(ox, oy, orb_r + 2.8, with_alpha(active_col, int(65 + 75 * pos)))
+            icon.draw_circle(ox, oy, orb_r, mix(active_col, active_hi, 0.50))
+            icon.draw_circle(ox - 0.8, oy - 0.8, orb_r * 0.38, PAL["ice"])
+
+        # Central luminous vocal core
+        icon.draw_circle(cx, core_y, 9.0 + 3.0 * pos, with_alpha(active_col, int(45 + 65 * act)))
+        icon.draw_circle(cx, core_y, 5.4 + 1.8 * act, mix(active_col, PAL["ice"], 0.45 + 0.30 * act))
+        icon.draw_circle(cx - 1.2, core_y - 1.2, 2.2 + 0.6 * act, PAL["ice"])
+
+    return icon
+
+
+def render_euro_macro_strip(out_path, macro_idx, spec):
+    size = MACRO_SIZE
+    frames = MACRO_FRAMES
+    assert size * frames <= 4096, f"{out_path}: {size}*{frames}={size*frames} > 4096!"
+    strip = Canvas(size, size * frames, (0, 0, 0, 0))
+    cx = cy = size * 0.5
+    zero_norm = 0.50
+    ring_in, ring_out = 55.8, 60.6
+    bezel_out, bezel_in = 52.8, 46.2
+    well_r = 46.0
+
+    # 1. Pre-render static recessed socket, machined titanium bezel, track & ticks
+    static = Canvas(size, size, (0, 0, 0, 0))
+
+    # Outer concave ambient pocket shadow fading smoothly into #0E162A bay
+    for y in range(size):
+        py = y + 0.5
+        dy = py - cy
+        for x in range(size):
+            px = x + 0.5
+            dx = px - cx
+            d = math.hypot(dx, dy)
+            if d < 65.5:
+                # Pocket floor shadow behind outer arc
+                p_a = _smoothstep(65.5, 58.0, d) * 0.82
+                directional = 0.88 + 0.12 * max(-1.0, min(1.0, (dx + dy) / 65.0))
+                static.blend_px(x, y, 4, 7, 15, int(255 * p_a * directional))
+                # Deep recessed concave inner well (#060A14 center -> #0B1222 rim)
+                if d < well_r + 1.0:
+                    w_m = _smoothstep(well_r + 1.0, well_r - 0.6, d)
+                    t_r = min(1.0, d / well_r)
+                    # Subtle top-left studio dish depth
+                    bg_c = mix((13, 21, 38, 255), (5, 8, 17, 255), 0.35 + 0.65 * t_r)
+                    static.blend_px(x, y, bg_c[0], bg_c[1], bg_c[2], int(255 * w_m))
+
+    # Engraved dim 270-deg arc groove
+    static.draw_arc(cx, cy, ring_in, ring_out, -SWEEP * 0.5, SWEEP * 0.5, (24, 34, 54, 255))
+    static.draw_arc(cx, cy, ring_in - 0.8, ring_in, -SWEEP * 0.5, SWEEP * 0.5, (8, 12, 22, 220))
+
+    # Machined anodized titanium-sapphire stepped bezel ring
+    def bezel_col(px, py):
+        d = math.hypot(px - cx, py - cy)
+        ang = math.atan2(py - cy, px - cx)
+        lit = 0.5 - 0.5 * math.cos(ang + 0.78 * math.pi)
+        # Subtle stepped ridge brightness
+        ridge = math.exp(-((d - (bezel_in + 3.6)) / 1.8) ** 2) * 0.38
+        base = mix((20, 29, 48, 255), (72, 92, 128, 255), lit * 0.78 + ridge)
+        return base
+
+    static.draw_arc(cx, cy, bezel_in, bezel_out, -math.pi, math.pi, bezel_col)
+    static.draw_arc(cx, cy, bezel_out - 0.9, bezel_out + 0.6, -math.pi, math.pi, (5, 8, 15, 220))
+    static.draw_arc(cx, cy, bezel_in - 0.5, bezel_in + 1.0, -math.pi, math.pi, (10, 16, 28, 235))
+
+    # Precision outer radial scale ticks (-100%, -50%, 0%, +50%, +100%)
+    for ti, tu in enumerate((0.0, 0.25, 0.5, 0.75, 1.0)):
+        ta = -SWEEP * 0.5 + SWEEP * tu
+        is_ctr = (ti == 2)
+        tr0 = ring_out + (0.4 if is_ctr else 1.2)
+        tr1 = ring_out + (4.2 if is_ctr else 3.4)
+        static.draw_capsule(
+            cx + math.sin(ta) * tr0, cy - math.cos(ta) * tr0,
+            cx + math.sin(ta) * tr1, cy - math.cos(ta) * tr1,
+            2.4 if is_ctr else 1.3,
+            PAL["ice"] if is_ctr else with_alpha(PAL["silver"], 175)
+        )
+
+    # Fine concentric inner calibration hairline
+    static.draw_arc(cx, cy, well_r - 4.0, well_r - 3.3, -math.pi, math.pi, with_alpha(PAL["silver"], 30))
+
+    # 2. Render each animated frame
+    for i in range(frames):
+        u = i / float(frames - 1)
+        m = 2.0 * u - 1.0
+        a = -SWEEP * 0.5 + SWEEP * u
+        za = -SWEEP * 0.5 + SWEEP * zero_norm
+        pos_col, pos_hi = spec["pos"], spec["pos_hi"]
+        neg_col, neg_hi = spec["neg"], spec["neg_hi"]
+        active_col = pos_col if m >= -0.001 else neg_col
+        active_hi = pos_hi if m >= -0.001 else neg_hi
+        mag = abs(m)
+
+        f = static.copy()
+
+        # Soft ambient accent pool inside the concave well proportional to |m|
+        wash_r = 40.0
+        wash_str = 0.08 + 0.20 * mag
+        for y in range(max(0, int(cy - wash_r)), min(size, int(cy + wash_r) + 1)):
+            dy = (y + 0.5) - cy
+            for x in range(max(0, int(cx - wash_r)), min(size, int(cx + wash_r) + 1)):
+                d = math.hypot((x + 0.5) - cx, dy)
+                if d < wash_r:
+                    g = (1.0 - d / wash_r)
+                    f.add_px(x, y, active_col[0], active_col[1], active_col[2], g * g * wash_str)
+
+        # Subtle accent glint along inner bezel lip
+        f.draw_arc(cx, cy, bezel_in, bezel_in + 1.2, -math.pi, math.pi,
+                   with_alpha(active_col, int(35 + 110 * mag)))
+
+        # Glowing bipolar 270-deg halo arc
+        if m < -0.015:
+            _draw_glow_arc(f, cx, cy, ring_in, ring_out, a, za, neg_col, neg_hi, 0.35 + 0.65 * mag)
+        elif m > 0.015:
+            _draw_glow_arc(f, cx, cy, ring_in, ring_out, za, a, pos_col, pos_hi, 0.35 + 0.65 * mag)
+
+        # Unique animated centerpiece emblem clipped cleanly inside well_r
+        emblem = _render_macro_emblem(macro_idx, m, active_col, active_hi, cx, cy, size)
+        _blend_well_masked(f, emblem, cx, cy, well_r - 1.2)
+
+        # Subtle top-left curved glass reflection glint across well
+        for y in range(int(cy - well_r), int(cy - 6)):
+            py = y + 0.5
+            for x in range(int(cx - well_r), int(cx + well_r)):
+                px = x + 0.5
+                d = math.hypot(px - cx, py - cy)
+                if d < well_r - 2.0:
+                    # Crescent highlight near top-left rim
+                    d_off = math.hypot(px - (cx + 12.0), py - (cy + 16.0))
+                    if d_off > well_r - 2.0 and py < cy - 8.0:
+                        k = _smoothstep(well_r - 2.0, well_r - 12.0, d) * _smoothstep(cy - 8.0, cy - 30.0, py)
+                        f.add_px(x, y, 220, 240, 255, k * 0.095)
+
+        # Crisp glowing bezel position pip at angle a (never blocks the emblem!)
+        px0 = cx + math.sin(a) * (bezel_in + 0.8)
+        py0 = cy - math.cos(a) * (bezel_in + 0.8)
+        px1 = cx + math.sin(a) * (ring_out + 0.6)
+        py1 = cy - math.cos(a) * (ring_out + 0.6)
+        pip_col = PAL["ice"] if mag < 0.03 else active_hi
+        _draw_capsule_glow(f, px0, py0, px1, py1, 3.6, with_alpha(PAL["outline"], 180), 0.0)
+        _draw_capsule_glow(f, px0, py0, px1, py1, 2.2, pip_col, 0.55 + 0.45 * mag, 3.5)
+
+        strip.blit_from(f, 0, i * size)
+
+    strip.save_png(out_path)
+
+
 def render_knob_strip(out_path, size, frames, mode, zero_norm=0.5):
     """mode: 'macro_bi' | 'cyan' | 'magenta' | 'trim_bi'"""
     assert size * frames <= 4096, f"{out_path}: {size}*{frames}={size*frames} > 4096!"
@@ -701,21 +1228,22 @@ def value_label(colour="fff2f6ff", height=22.0, justification="horizontallyCentr
     )
 
 
-def make_macro_knob_comp(overlay_name="knob overlay bipolar"):
+def make_macro_knob_comp(spec, overlay_name="knob overlay bipolar"):
     w, h = 278, 188
-    kx = (w - 128) // 2
+    sz = MACRO_SIZE
+    kx = (w - sz) // 2
     children = [
-        gen_ui.entry("focus", "Focus", gen_ui.focus_data(STYLE["accent"]),
+        gen_ui.entry("focus", "Focus", gen_ui.focus_data(spec["focus_argb"]),
                      "0 0 %d %d" % (w, h), "No", "Show", "WhenFocussed"),
         gen_ui.entry("name", "Label",
                      gen_ui.label_data("Name", STYLE["muted"], 24.0, "horizontallyCentred"),
-                     "0 4 %d 28" % w, "No", "Show", "Always"),
+                     "0 1 %d 26" % w, "No", "Show", "Always"),
         gen_ui.entry("knob", "Knob",
-                     gen_ui.knob_filmstrip_data("knob_macro_bi.png", 31),
-                     "%d 30 128 128" % kx, "No", "Show", "Always"),
+                     gen_ui.knob_filmstrip_data(spec["strip"], MACRO_FRAMES),
+                     "%d 27 %d %d" % (kx, sz, sz), "No", "Show", "Always"),
         gen_ui.entry("value", "Label",
-                     gen_ui.label_data("Value", STYLE["text"], 26.0, "horizontallyCentred"),
-                     "0 156 %d 30" % w, "No", "Show", "Always"),
+                     gen_ui.label_data("Value", spec["val_argb"], 26.0, "horizontallyCentred"),
+                     "0 160 %d 28" % w, "No", "Show", "Always"),
     ]
     return gen_ui.component_definition(gen_ui.control_actions(overlay_name), children, "00000000")
 
@@ -763,7 +1291,10 @@ def make_radio2_comp():
 def build_skin(out_dir):
     defs = [
         ("sliderWithFocus",      gen_ui.slider_component(STYLE, "knob overlay")),
-        ("knobMacroBi",          make_macro_knob_comp("knob overlay bipolar")),
+        ("knobMacro0",           make_macro_knob_comp(MACRO_SPECS[0], "knob overlay bipolar")),
+        ("knobMacro1",           make_macro_knob_comp(MACRO_SPECS[1], "knob overlay bipolar")),
+        ("knobMacro2",           make_macro_knob_comp(MACRO_SPECS[2], "knob overlay bipolar")),
+        ("knobMacro3",           make_macro_knob_comp(MACRO_SPECS[3], "knob overlay bipolar")),
         ("knobCyan",             make_slot_knob_comp("knob_cyan.png",    41, "knob overlay")),
         ("knobCyanMenu",         make_slot_knob_comp("knob_cyan.png",    41, "menu overlay")),
         ("knobMagenta",          make_slot_knob_comp("knob_magenta.png", 41, "knob overlay")),
@@ -806,10 +1337,10 @@ def build_skin(out_dir):
 
     t1_controls = [
         # Row 0 (Q-Link Bank 0: Bank 0 Macros)
-        (0, 0, "M:PRES",   "knobMacroBi",     1),
-        (0, 1, "M:WIDE",   "knobMacroBi",     2),
-        (0, 2, "M:GATE",   "knobMacroBi",     3),
-        (0, 3, "M:SPACE",  "knobMacroBi",     4),
+        (0, 0, "M:PRES",   "knobMacro0",      1),
+        (0, 1, "M:WIDE",   "knobMacro1",      2),
+        (0, 2, "M:GATE",   "knobMacro2",      3),
+        (0, 3, "M:SPACE",  "knobMacro3",      4),
         # Row 1 (Q-Link Bank 1: Live Performance + Master Trim)
         (1, 0, "Stutter",  "knobMagentaMenu", 16),
         (1, 1, "DuckPmp",  "knobMagenta",     20),
@@ -951,6 +1482,119 @@ def build_skin(out_dir):
         f.write(gen_ui.dump_json(qlinks) + "\n")
 
 
+def _obj_get(o, key, default=None):
+    for k, v in o:
+        if k == key:
+            return v
+    return default
+
+
+def _obj_set(o, key, val):
+    for i, (k, _) in enumerate(o):
+        if k == key:
+            o[i] = (key, val)
+            return
+    o.append((key, val))
+
+
+def _make_desktop_macro_def(spec):
+    w, h = 278, 188
+    sz = MACRO_SIZE
+    kx = (w - sz) // 2
+    return gen_ui.obj(
+        ("key", spec["key"]),
+        ("value", gen_ui.obj(
+            ("version", 2),
+            ("actions", []),
+            ("backgroundData", gen_ui.obj(
+                ("version", 1),
+                ("focussed", gen_ui.obj(("version", 1), ("colour", "00000000"), ("image", ""))),
+                ("unfocussed", gen_ui.obj(("version", 1), ("colour", "00000000"), ("image", ""))),
+            )),
+            ("ignoreMousePresses", False),
+            ("disableCoarseDataWheel", False),
+            ("componentsData", [
+                gen_ui.obj(
+                    ("version", 2),
+                    ("componentData", gen_ui.obj(
+                        ("version", 1), ("name", "name"), ("type", "Label"),
+                        ("data", gen_ui.label_data("Name", STYLE["muted"], 24.0, "horizontallyCentred")),
+                    )),
+                    ("handle remapping", gen_ui.obj(("version", 1), ("map", []))),
+                    ("bounds", gen_ui.obj(
+                        ("version", 1), ("acceptsHWFocus", "No"), ("showWhenDataModelInvalid", "Show"),
+                        ("whenVisible", "Always"), ("boundsType", "Absolute"), ("bounds", "0 1 %d 26" % w),
+                    )),
+                ),
+                gen_ui.obj(
+                    ("version", 2),
+                    ("componentData", gen_ui.obj(
+                        ("version", 1), ("name", "knob"), ("type", "GuiKnob"),
+                        ("data", gen_ui.obj(
+                            ("version", 3), ("sliderStyle", "Vertical"), ("sensitivityScale", 1),
+                            ("filmStrip", spec["strip"]), ("numFrames", MACRO_FRAMES),
+                            ("showsTooltip", False), ("handleName", "Data"),
+                        )),
+                    )),
+                    ("handle remapping", gen_ui.obj(("version", 1), ("map", []))),
+                    ("bounds", gen_ui.obj(
+                        ("version", 1), ("acceptsHWFocus", "No"), ("showWhenDataModelInvalid", "Show"),
+                        ("whenVisible", "Always"), ("boundsType", "Absolute"), ("bounds", "%d 27 %d %d" % (kx, sz, sz)),
+                    )),
+                ),
+                gen_ui.obj(
+                    ("version", 2),
+                    ("componentData", gen_ui.obj(
+                        ("version", 1), ("name", "value"), ("type", "Label"),
+                        ("data", gen_ui.label_data("Value", spec["val_argb"], 26.0, "horizontallyCentred")),
+                    )),
+                    ("handle remapping", gen_ui.obj(("version", 1), ("map", []))),
+                    ("bounds", gen_ui.obj(
+                        ("version", 1), ("acceptsHWFocus", "No"), ("showWhenDataModelInvalid", "Show"),
+                        ("whenVisible", "Always"), ("boundsType", "Absolute"), ("bounds", "0 160 %d 28" % w),
+                    )),
+                ),
+            ]),
+        )),
+    )
+
+
+def update_gui_popout_macros(out_dir):
+    import json
+    popout_path = os.path.join(out_dir, "GUI-Popout.json")
+    if not os.path.isfile(popout_path):
+        return
+    with open(popout_path, "r", encoding="utf-8") as f:
+        doc = json.loads(f.read(), object_pairs_hook=gen_ui.Obj)
+    page_data = _obj_get(doc, "pageData")
+    comp_defs = _obj_get(page_data, "componentDefinitions")
+    local_defs = _obj_get(comp_defs, "localComponentDefinitions")
+    macro_keys = {s["key"] for s in MACRO_SPECS}
+    filtered = [d for d in local_defs if _obj_get(d, "key") not in (macro_keys | {"knobMacroBi"})]
+    new_defs = [_make_desktop_macro_def(s) for s in MACRO_SPECS] + filtered
+    _obj_set(comp_defs, "localComponentDefinitions", new_defs)
+
+    name_to_key = {s["param_name"]: s["key"] for s in MACRO_SPECS}
+
+    def walk(obj):
+        if isinstance(obj, gen_ui.Obj):
+            cd = _obj_get(obj, "componentData")
+            if isinstance(cd, gen_ui.Obj):
+                nm = _obj_get(cd, "name")
+                tp = _obj_get(cd, "type")
+                if nm in name_to_key and tp in ({"knobMacroBi"} | macro_keys):
+                    _obj_set(cd, "type", name_to_key[nm])
+            for _, v in obj:
+                walk(v)
+        elif isinstance(obj, list):
+            for it in obj:
+                walk(it)
+
+    walk(page_data)
+    with open(popout_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(gen_ui.dump_json(doc) + "\n")
+
+
 def main():
     os.makedirs(SKINS_DIR, exist_ok=True)
     print("Generating Armada-era EuroVox skin assets ->", SKINS_DIR)
@@ -958,7 +1602,11 @@ def main():
     gen_bg_sculpt(SKINS_DIR)
     gen_bg_setup(SKINS_DIR)
 
-    render_knob_strip(os.path.join(SKINS_DIR, "knob_macro_bi.png"), 128, 31, "macro_bi", 0.50)
+    for idx, spec in enumerate(MACRO_SPECS):
+        render_euro_macro_strip(os.path.join(SKINS_DIR, spec["strip"]), idx, spec)
+    old_macro = os.path.join(SKINS_DIR, "knob_macro_bi.png")
+    if os.path.isfile(old_macro):
+        os.remove(old_macro)
     render_knob_strip(os.path.join(SKINS_DIR, "knob_cyan.png"),     96,  41, "cyan",     0.00)
     render_knob_strip(os.path.join(SKINS_DIR, "knob_magenta.png"),  96,  41, "magenta",  0.00)
     render_knob_strip(os.path.join(SKINS_DIR, "knob_trim_bi.png"),  96,  41, "trim_bi",  0.60)
@@ -971,6 +1619,7 @@ def main():
     gen_seg2_buttons(SKINS_DIR)
 
     build_skin(SKINS_DIR)
+    update_gui_popout_macros(SKINS_DIR)
     print("Done! Skins written to", SKINS_DIR)
 
 

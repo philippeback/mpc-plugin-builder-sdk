@@ -414,7 +414,6 @@ class SidechainProcessor
 {
 public:
     enum class Source { Internal = 0, TestSignal };
-    enum class Target { Drive = 0, Cutoff, Gain };
 
     void prepare(double sampleRate)
     {
@@ -461,8 +460,7 @@ public:
     bool isActive() const { return active_; }
     void setSource(int s) { source_ = (Source)clamp(s, 0, 1); }
     Source getSource() const { return source_; }
-    void setTarget(int t) { target_ = (Target)clamp(t, 0, 2); }
-    Target getTarget() const { return target_; }
+    // Routing targets are controlled by the four kScTargetDrive/Cut/Gain/Reso bools in Mushin::process.
 
     float lastEnv() const { return lastEnv_; }
 
@@ -507,7 +505,6 @@ private:
     bool rmsMode_ = false;
     bool active_ = false;
     Source source_ = Source::Internal;
-    Target target_ = Target::Gain;
     float threshold_ = 0.0f;
     float amount_ = 0.0f;
     float ratioScale_ = 1.0f;
@@ -521,11 +518,11 @@ private:
 // ---------------------------------------------------------------------------
 static constexpr uint16_t kGateMasks[128] = {
     // 00-07: Core (preserved)
-    0xAAAA, // 01 Straight 16
-    0x5555, // 02 Offbeat 16
+    0x5555, // 01 Straight 16
+    0xAAAA, // 02 Offbeat 16
     0xEEEE, // 03 Classic 1
     0x9999, // 04 Classic 2
-    0xF0F0, // 05 4-On-Floor
+    0x1111, // 05 4-On-Floor
     0xD7D7, // 06 Galop
     0x8888, // 07 Space Gate
     0x8912, // 08 Euclidean 5
@@ -551,7 +548,7 @@ static constexpr uint16_t kGateMasks[128] = {
     0xB7B7, // 26 Rolling 16th A
     0x7B7B, // 27 Rolling 16th B
     0x9249, // 28 Hypno 3-Step
-    0x2492, // 29 Hypno 3-Rot
+    0x2493, // 29 Hypno 3-Rot
     0x1451, // 30 Berlin Dub
     0xA9A9, // 31 Acid Gate A
     0x5959, // 32 Acid Gate B
@@ -606,8 +603,8 @@ static constexpr uint16_t kGateMasks[128] = {
     0x52A5, // 78 Euclid 7
     0xA54A, // 79 Euclid 7 Rot
     0x9529, // 80 Euclid 7 R2
-    0x5B5B, // 81 Euclid 9
-    0xB6B6, // 82 Euclid 9 Rot
+    0xAB55, // 81 Euclid 9
+    0x56AB, // 82 Euclid 9 Rot
     0xADAD, // 83 Euclid 10 R2
     0x6DB7, // 84 Euclid 11
     0xB6DB, // 85 Euclid 11 Rot
@@ -615,12 +612,12 @@ static constexpr uint16_t kGateMasks[128] = {
     0xFF77, // 87 Euclid 14
     0xFFFE, // 88 Euclid 15
     // 88-103: Funk / Clave / Afro-Latin
-    0x2449, // 89 Son Clave 3-2
+    0x1449, // 89 Son Clave 3-2
     0x4914, // 90 Son Clave 2-3
     0x1489, // 91 Rumba 3-2
     0x8914, // 92 Rumba 2-3
     0x8449, // 93 Bossa Nova
-    0x8949, // 94 Tresillo
+    0x4949, // 94 Tresillo
     0x6D6D, // 95 Cinquillo
     0x4D2D, // 96 Funk Chop A
     0x52D3, // 97 Funk Chop B
@@ -654,7 +651,7 @@ static constexpr uint16_t kGateMasks[128] = {
     0x1010, // 123 Beat 2 & 4
     0x0100, // 124 Beat 3 Only
     0x2211, // 125 Sparse 4/16
-    0x0421, // 126 Sparse 5/16
+    0x2429, // 126 Sparse 5/16
     0x4A95, // 127 Odd 7/16
     0x7FFF  // 128 Sustain 15
 };
@@ -806,11 +803,7 @@ public:
         lastFbL_ = lastFbR_ = 0.0f;
         modPhase_ = 0.0f;
         hasAudio_ = false;
-    }
-
-    void clearIfDirty() noexcept
-    {
-        if (hasAudio_) reset();
+        silentSamples_ = 0;
     }
 
     // color in [-1, 1]: < 0 darkens & tape-saturates feedback; > 0 high-passes & widens stereo shimmer
@@ -858,13 +851,19 @@ public:
     }
 
     void processSample(float& left, float& right, float timeMs, float feedback, float mix,
-                       int mode, bool sync, float syncBpm, int syncType) noexcept
+                       int mode, bool sync, float syncBpm, int syncType,
+                       bool active = true) noexcept
     {
-        if (mix <= 0.001f) {
-            clearIfDirty();
-            return;
+        const bool dryOnly = (!active || mix <= 0.001f);
+        if (dryOnly && !hasAudio_) return;
+
+        // When bypassed or mix is zero, keep ticking with zero input so repeats decay naturally.
+        const float inL = dryOnly ? 0.0f : left;
+        const float inR = dryOnly ? 0.0f : right;
+        if (!dryOnly) {
+            hasAudio_ = true;
+            silentSamples_ = 0;
         }
-        hasAudio_ = true;
 
         float targetTimeMs = timeMs;
         if (sync) {
@@ -889,8 +888,8 @@ public:
             // 3:4 X — Asymmetric polyrhythmic cross-bounce
             delayedL = delayL_.readLinear(clamp(baseSamples + modOffset, 1.0f, maxD));
             delayedR = delayR_.readLinear(clamp(baseSamples * 0.75f - modOffset, 1.0f, maxD));
-            delayL_.write(left + lastFbR_ * feedback);
-            delayR_.write(right + lastFbL_ * feedback);
+            delayL_.write(inL + lastFbR_ * feedback);
+            delayR_.write(inR + lastFbL_ * feedback);
             fbSrcL = delayedL;
             fbSrcR = delayedR;
         } else if (mode == 3) {
@@ -901,15 +900,15 @@ public:
             const float t3R = delayR_.readLinear(clamp(baseSamples - modOffset, 1.0f, maxD));
             delayedL = 0.45f * t1L + 0.25f * t2R + 0.55f * t3L;
             delayedR = 0.25f * t1L + 0.45f * t2R + 0.55f * t3R;
-            delayL_.write(left + lastFbL_ * feedback);
-            delayR_.write(right + lastFbR_ * feedback);
+            delayL_.write(inL + lastFbL_ * feedback);
+            delayR_.write(inR + lastFbR_ * feedback);
             fbSrcL = t3L;
             fbSrcR = t3R;
         } else if (mode == 1) {
             // P-PONG — Mono-summed seed L -> R -> L cross-bounce
             delayedL = delayL_.readLinear(clamp(baseSamples + modOffset, 1.0f, maxD));
             delayedR = delayR_.readLinear(clamp(baseSamples - modOffset, 1.0f, maxD));
-            const float ppSeed = 0.5f * (left + right);
+            const float ppSeed = 0.5f * (inL + inR);
             delayL_.write(ppSeed + lastFbR_ * feedback);
             delayR_.write(lastFbL_ * feedback);
             fbSrcL = delayedL;
@@ -921,11 +920,11 @@ public:
             if (mode == 4) {
                 delayedL = ap2L_.process(ap1L_.process(delayedL, 0.55f), 0.55f);
                 delayedR = ap2R_.process(ap1R_.process(delayedR, 0.55f), 0.55f);
-                delayL_.write(left + lastFbR_ * feedback);
-                delayR_.write(right + lastFbL_ * feedback);
+                delayL_.write(inL + lastFbR_ * feedback);
+                delayR_.write(inR + lastFbL_ * feedback);
             } else {
-                delayL_.write(left + lastFbL_ * feedback);
-                delayR_.write(right + lastFbR_ * feedback);
+                delayL_.write(inL + lastFbL_ * feedback);
+                delayR_.write(inR + lastFbR_ * feedback);
             }
             fbSrcL = delayedL;
             fbSrcR = delayedR;
@@ -942,8 +941,30 @@ public:
         lastFbL_ = fbL;
         lastFbR_ = fbR;
 
-        left = (1.0f - mix) * left + mix * delayedL;
-        right = (1.0f - mix) * right + mix * delayedR;
+        if (active) {
+            if (mix > 0.001f) {
+                left = (1.0f - mix) * left + mix * delayedL;
+                right = (1.0f - mix) * right + mix * delayedR;
+            }
+        } else if (mix > 0.001f) {
+            // Trails bypass: pass full dry level while letting the existing tail ring out.
+            left += mix * delayedL;
+            right += mix * delayedR;
+        }
+
+        if (dryOnly) {
+            const float tailPeak = std::max(
+                std::max(std::fabs(delayedL), std::fabs(delayedR)),
+                std::max(std::fabs(lastFbL_), std::fabs(lastFbR_)));
+            if (tailPeak < 1.0e-6f) {
+                const int clearAfter = delayL_.maxDelay() + (int)ap2R_.buf.size() + 256;
+                if (++silentSamples_ >= clearAfter) {
+                    reset();
+                }
+            } else {
+                silentSamples_ = 0;
+            }
+        }
     }
 
 private:
@@ -957,6 +978,7 @@ private:
     float tapeDrive_ = 1.0f, tapeNorm_ = 1.0f;
     float modPhase_ = 0.0f, modInc_ = 0.0f, modDepthSamples_ = 0.0f;
     bool hasAudio_ = false;
+    int silentSamples_ = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -967,10 +989,12 @@ class LimiterProcessor
 public:
     void prepare(double sampleRate)
     {
-        sampleRate_ = sampleRate;
-        const int lookaheadSamples = clamp((int)(0.002 * sampleRate), 1, 256);
+        sampleRate_ = std::max(sampleRate, 1.0);
+        const int lookaheadSamples = clamp((int)(0.002 * sampleRate_), 1, 256);
         bufL_.assign((size_t)(lookaheadSamples + 1), 0.0f);
         bufR_.assign((size_t)(lookaheadSamples + 1), 0.0f);
+        // Sample-rate independent GR smoothing (~0.08 ms tau, matches 0.25 at 44.1 kHz).
+        grSmoothCoef_ = 1.0f - std::exp(-1.0f / (float(sampleRate_) * 0.00008f));
         reset();
     }
 
@@ -989,6 +1013,8 @@ public:
         if (bufL_.empty()) return;
 
         const int len = (int)bufL_.size();
+        // Drive is intentionally applied before peak detection so the ceiling holds on
+        // driven/LMC-smashed signals. Keep Limiter Drive at 0 dB when sidechain pumping.
         const float in0 = left * driveGain;
         const float in1 = right * driveGain;
 
@@ -1023,7 +1049,7 @@ public:
             }
         }
 
-        smoothedGR_ += 0.25f * (targetGain - smoothedGR_);
+        smoothedGR_ += grSmoothCoef_ * (targetGain - smoothedGR_);
         if (std::isnan(smoothedGR_) || std::isinf(smoothedGR_))
             smoothedGR_ = 1.0f;
 
@@ -1042,6 +1068,7 @@ private:
     int writeIdx_ = 0;
     float env_ = 0.0f;
     float smoothedGR_ = 1.0f;
+    float grSmoothCoef_ = 0.247f;
 };
 
 } // namespace
@@ -1296,6 +1323,9 @@ public:
         addParam(floatParam ("sc_release",   "Release", 1.0f, 2000.0f, 100.0f, "ms", 0));
         addParam(choiceParam("sc_mode",      "Mode",    {"PEAK", "RMS"}, 0));
         addParam(floatParam ("sc_amount",    "Amount",  -100.0f, 100.0f, -60.0f, "%", 0));
+        // Reserved legacy slot (index 42): kept to preserve permanent parameter indices for
+        // skins (TUI.json / GUI-Popout.json / Q-Links.json), saveExtraState, and saved projects.
+        // Actual routing uses the four kScTargetDrive/Cut/Gain/Reso bools below.
         addParam(choiceParam("sc_target",    "Target",  {"DRIVE", "CUT", "GAIN"}, 2));
         addParam(logParam   ("sc_hp_freq",   "HPF",     20.0f, 2000.0f, 20.0f, "Hz", 0));
         addParam(logParam   ("sc_lp_freq",   "LPF",     500.0f, 20000.0f, 20000.0f, "Hz", 0));
@@ -1691,7 +1721,6 @@ public:
 
         sidechain_.setActive(getBool(kScActive) && (scDriveTarget || scCutTarget || scGainTarget || scResoTarget));
         sidechain_.setSource(getInt(kScSource));
-        sidechain_.setTarget(getInt(kScTarget));
         sidechain_.setParameters(
             get(kScAttack), get(kScRelease),
             getInt(kScMode) == 1,
@@ -1994,12 +2023,8 @@ public:
                 wet[ch] = finalS;
             }
 
-            if (delayActive) {
-                delay_.processSample(wet[0], wet[1], curDelayTime, curDelayFb, curDelayMix,
-                                     delayMode, false, bpm, delayTempoVal);
-            } else {
-                delay_.clearIfDirty();
-            }
+            delay_.processSample(wet[0], wet[1], curDelayTime, curDelayFb, curDelayMix,
+                                 delayMode, false, bpm, delayTempoVal, delayActive);
 
             if (limActive) {
                 limiter_.processSample(wet[0], wet[1], limDriveGain, curLimCeil, limCeilGain,
@@ -2579,7 +2604,7 @@ private:
             {kScTargetGain, 1.0f}, {kScTargetCut, 1.0f},
             {kDelayActive, 1.0f}, {kDelaySync, 1.0f}, {kDelayTempo, 0.0f}, {kDelayPingPong, 1.0f},
             {kDelayFeedback, 0.38f}, {kDelayMix, 0.26f}, {kDelayColor, 0.55f},
-            {kLimActive, 1.0f}, {kLimMode, 1.0f}, {kLimDrive, 0.5f}, {kLimCeiling, -1.0f}
+            {kLimActive, 1.0f}, {kLimMode, 1.0f}, {kLimDrive, 0.0f}, {kLimCeiling, -1.0f}
         });
 
         // SAT: S-Curve & Exhaustion (13-22)
@@ -3213,7 +3238,7 @@ private:
             {kScActive, 1.0f}, {kScSource, 1.0f}, {kScMode, 0.0f}, {kScRatio, 8.0f}, {kScThresh, -17.0f},
             {kScAmount, -65.0f}, {kScAttack, 2.0f}, {kScRelease, 165.0f}, {kScMix, 0.72f},
             {kScTargetGain, 1.0f}, {kScTargetCut, 1.0f},
-            {kLimActive, 1.0f}, {kLimMode, 0.0f}, {kLimDrive, 0.5f}, {kLimCeiling, -0.3f}
+            {kLimActive, 1.0f}, {kLimMode, 0.0f}, {kLimDrive, 0.0f}, {kLimCeiling, -0.3f}
         });
         addPreset("M/S: Dub Tape Center", {
             {kRouting, 3.0f}, {kFilterMix, 0.85f}, {kFiltPreSat, 1.0f},
@@ -3569,7 +3594,7 @@ private:
             {kScTargetGain, 1.0f}, {kScTargetCut, 1.0f},
             {kDelayActive, 1.0f}, {kDelaySync, 1.0f}, {kDelayTempo, 0.0f}, {kDelayPingPong, 1.0f},
             {kDelayFeedback, 0.32f}, {kDelayMix, 0.22f},
-            {kLimActive, 1.0f}, {kLimMode, 0.0f}, {kLimDrive, 0.5f}, {kLimCeiling, -0.3f}
+            {kLimActive, 1.0f}, {kLimMode, 0.0f}, {kLimDrive, 0.0f}, {kLimCeiling, -0.3f}
         });
         addPreset("SWV: Retro Gate Arps", {
             {kRouting, 3.0f}, {kFilterMix, 0.85f},
@@ -3652,7 +3677,7 @@ private:
             {kScTargetGain, 1.0f}, {kScTargetCut, 1.0f},
             {kDelayActive, 1.0f}, {kDelaySync, 1.0f}, {kDelayTempo, 1.0f}, {kDelayPingPong, 1.0f},
             {kDelayFeedback, 0.38f}, {kDelayMix, 0.24f}, {kDelayColor, 0.45f},
-            {kLimActive, 1.0f}, {kLimMode, 0.0f}, {kLimDrive, 0.5f}, {kLimCeiling, -0.3f}
+            {kLimActive, 1.0f}, {kLimMode, 0.0f}, {kLimDrive, 0.0f}, {kLimCeiling, -0.3f}
         });
         addPreset("VOX: Lead Studio Glow", {
             {kRouting, 3.0f}, {kFilterMix, 0.72f},

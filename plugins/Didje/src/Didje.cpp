@@ -177,7 +177,7 @@ static constexpr PhraseDef kPhrases[kNumPhrases] = {
     // 8: 5:8 Euclidean — 5-hit tribal cross-pulse (x . x x . x x .)
     {  8, StepCurve::Perc,    {10, 2, 9, 8, 2,10, 8, 3},                            {10, 1, 8, 6, 1, 9, 7, 2},                            0x0080u },
     // 9: 7:16 Shaman — 7-hit hypnotic ritual cycle
-    { 16, StepCurve::Perc,    {10, 2, 8, 3, 9, 2, 8, 4,10, 2, 9, 3, 8, 2, 9, 5},    { 9, 2, 7, 3,10, 2, 6, 4, 9, 2, 8, 3, 7, 2,10, 5},    0x8080u },
+    { 16, StepCurve::Perc,    {10, 2, 8, 3, 9, 2, 8, 4,10, 2, 9, 3, 8, 2, 6, 5},    { 9, 2, 7, 3,10, 2, 6, 4, 9, 2, 8, 3, 7, 2,10, 5},    0x8080u },
     // 10: Double Tongue — rapid Ta-Ka-Ta-Ka percussive articulation
     {  4, StepCurve::Chop,    {10, 8, 9, 7},                                        {10, 6, 9, 5},                                        0x0008u },
     // 11: Cheek Bounce — elastic rubbery dual-peak U->O->A->I bounce
@@ -231,7 +231,7 @@ static constexpr PhraseDef kPhrases[kNumPhrases] = {
     // 34: 7:8 Balkan — 7-step 2+2+3 Aksak odd-meter ritual dance
     {  7, StepCurve::Perc,    {10, 4, 9, 4,10, 6, 8},                               { 9, 3, 8, 3,10, 5, 7},                               0x0040u },
     // 35: 9:16 Ritual — 9-hit dense Euclidean shamanic trance pulse
-    { 16, StepCurve::Bounce,  {10, 4, 9, 8, 3,10, 7, 9, 4,10, 8, 3, 9, 8,10, 5},    { 9, 3, 8, 7, 2,10, 6, 8, 3, 9, 7, 2, 8, 7,10, 4},    0x8220u },
+    { 16, StepCurve::Bounce,  {10, 4, 9, 8, 3,10, 6, 9, 4,10, 8, 3, 9, 6,10, 5},    { 9, 3, 8, 7, 2,10, 6, 8, 3, 9, 7, 2, 8, 7,10, 4},    0x8220u },
     // 36: DnB 2-Step — Amen / 2-step drum-and-bass sub & ghost-snap pocket
     { 16, StepCurve::Perc,    {10, 6, 0, 3, 0, 0, 8, 4, 0, 5,10, 7, 0, 3, 8, 5},    { 9, 5, 0, 2, 0, 0, 8, 3, 0, 4,10, 6, 0, 2, 9, 4},    0x4080u },
     // 37: Halftime Stomp — heavy halftime chest stomp with beat-3 vocal roar
@@ -735,6 +735,7 @@ public:
         excDcBlocker_.prepare(sr_, 20.0f);
         sampleHp_.setCutoff(60.0f, sr_);
         smpFadeInc_ = 1.0f / std::max(1.0f, (float)(0.0025 * sr_));
+        smpExcReleaseInc_ = 1.0f / std::max(1.0f, (float)(0.025 * sr_));
 
         formantsL_.prepare(sr_);
         formantsR_.prepare(sr_);
@@ -857,6 +858,7 @@ public:
         smpRateInc_ = 1.0;
         smpPlaying_ = false;
         smpFadeEnv_ = 1.0f;
+        smpExcEnv_ = 0.0f;
         lastSmpSlot_ = mpc::clamp(getInt(kSampleSlot), 0, kMaxSampleSlots);
 
         blocksSinceReset_ = 0;
@@ -947,12 +949,10 @@ public:
 
         const float dampHz = mpc::clamp(6500.0f * std::pow(0.0846f, boreDamp01) * dampScale, 320.0f, 11000.0f);
         boreDampLp_.setCutoff(dampHz, sr_);
-        const float lpAlpha = clamp(1.0f - std::exp(-2.0f * 3.14159265f * dampHz / (float)sr_), 0.02f, 1.0f);
-        const float lpPhaseDelaySamples = clamp((1.0f - lpAlpha) / lpAlpha, 0.0f, 12.0f);
         const float boreFbGain = clamp((0.64f - 0.20f * boreDamp01) + fbOffset, 0.42f, 0.72f);
 
-        // Overblow harmonic ratios: 10th (2.52x), 11th (2.828x), 12th (3.00x), 2nd Hoot (4.757x)
-        static constexpr float kTootRatios[4] = { 2.520f, 2.828f, 3.000f, 4.757f };
+        // Overblow harmonic ratios: 10th (2.52x), 11th (2.670x), 12th (3.00x), 2nd Hoot (4.757x)
+        static constexpr float kTootRatios[4] = { 2.520f, 2.670f, 3.000f, 4.757f };
         const float tootRatio = kTootRatios[tootMode];
 
         // Stereo decorrelation: shift F2/F3 on R channel by +3%..+5% (0% when width01 == 0)
@@ -1042,6 +1042,7 @@ public:
                 barkTransient_ = 0.0f;
                 smpPlaying_ = false;
                 smpPlayPos_ = 0.0;
+                smpExcEnv_ = 0.0f;
                 boreDelayInc_ = 0.0f;
                 boreLinMix_ = 0.0f;
                 snapBoreDelay_ = true;
@@ -1127,7 +1128,7 @@ public:
                 const float rawHz = mpc::noteToHz(glideNote + tuneSt + pitchBendSt_ + pitchSnapSt);
                 const float droneHz = mpc::clamp(rawHz * (1.0f + drift * 0.0023f), 24.0f, 580.0f);
                 curBorePeriodSamples_ = (float)sr_ / droneHz;
-                const float targetBoreDelay = std::max(2.0f, 0.5f * curBorePeriodSamples_ - lpPhaseDelaySamples);
+                const float targetBoreDelay = std::max(2.0f, 0.5f * curBorePeriodSamples_);
                 if (snapBoreDelay_) {
                     boreHalfPeriodSamples_ = targetBoreDelay;
                     boreDelayInc_ = 0.0f;
@@ -1181,8 +1182,9 @@ public:
             }
 
             // Sample Layer playback engine (early-exit zero overhead when Off or Mix == 0)
+            const bool smpSlotValid = (smpSlot > 0 && smpSlot <= (int)sampleBank_.size());
             float sampleOut = 0.0f;
-            if (smpSlot > 0 && smpSlot <= (int)sampleBank_.size() && smpMix > 0.001f && smpPlaying_) {
+            if (smpSlotValid && smpMix > 0.001f && smpPlaying_) {
                 const auto& clip = sampleBank_[(size_t)(smpSlot - 1)];
                 const size_t len = clip.data.size();
                 if (len > 1) {
@@ -1203,6 +1205,11 @@ public:
                     }
                 }
             }
+            if (smpRoute == 0 && smpSlotValid && smpPlaying_ && smpMix > 0.001f) {
+                if (smpExcEnv_ < 1.0f) smpExcEnv_ = std::min(1.0f, smpExcEnv_ + smpFadeInc_);
+            } else if (smpExcEnv_ > 0.0f) {
+                smpExcEnv_ = std::max(0.0f, smpExcEnv_ - smpExcReleaseInc_);
+            }
 
             // Stage 1: Lip-Reed & Throat Exciter
             // Lip Drive morphs continuously from soft rounded flute-wood sine (0%) -> eucalyptus pulse/saw (35%) -> wavefolded brassy snarl (100%)
@@ -1215,10 +1222,12 @@ public:
             float rawExc = softBlend * (0.80f * sineSig + 0.20f * dcFreePulse)
                          + (1.0f - softBlend) * (0.56f * dcFreePulse + 0.44f * sawSig);
 
-            if (smpRoute == 0 && smpMix > 0.001f) {
-                // Soft-clip sample drive before waveshaper to preserve waveguide stability
+            if (smpRoute == 0 && smpMix > 0.001f && smpExcEnv_ > 0.0f) {
+                // Cap Exciter blend at 90% and fade out after one-shot end (or Off slot)
+                // so the bore always retains lip-reed excitation and never dies mid-note.
+                const float excMix = std::min(smpMix, 0.90f) * smpExcEnv_;
                 const float excSample = fastTanh(sampleOut * 1.8f);
-                rawExc = (1.0f - smpMix) * rawExc + smpMix * excSample;
+                rawExc = (1.0f - excMix) * rawExc + excMix * excSample;
             }
 
             // Sung vocal-cord throat modulation (AM + harmonic growl sidebands into the lips)
@@ -1261,11 +1270,12 @@ public:
                 const float tapLin = boreDelay_.readLinear(boreHalfPeriodSamples_);
                 boreTap += boreLinMix_ * (tapLin - boreTap);
             }
-            const float damped = boreDampLp_.process(boreTap);
+            // Apply wood damping outside the feedback loop so its phase delay never detunes the bore.
             const float loopSample = fastTanh((exciter * 0.45f + woodKnock * 0.55f)
-                                              - damped * boreFbGain
-                                              + flareAsym * damped * damped);
+                                              - boreTap * boreFbGain
+                                              + flareAsym * boreTap * boreTap);
             boreDelay_.write(loopSample);
+            const float damped = boreDampLp_.process(boreTap);
 
             const float boreOut = boreDcBlocker_.process(0.38f * exciter + 0.72f * damped + 0.38f * woodKnock);
 
@@ -1548,7 +1558,8 @@ private:
         if (ev.isNoteOn()) {
             const int note = ev.note();
             const float vel = mpc::clamp((float)ev.velocity() / 127.0f, 0.05f, 1.0f);
-            const bool freshAttack = (heldCount_ == 0 && !ampEnv_.isActive());
+            const bool wasHeld = (heldCount_ > 0);
+            const bool freshAttack = (!wasHeld && !ampEnv_.isActive());
 
             removeHeld(note);
             if (heldCount_ < kMaxHeld) {
@@ -1586,6 +1597,7 @@ private:
                     subPhaseRemaining_ = 0.0f;
                     smpPlayPos_ = 0.0;
                     smpFadeEnv_ = 0.0f;
+                    smpExcEnv_ = 0.0f;
                     const int slotIdx = mpc::clamp(getInt(kSampleSlot), 0, kMaxSampleSlots);
                     smpPlaying_ = (slotIdx > 0 && slotIdx <= (int)sampleBank_.size());
                     if (!transportPlaying) {
@@ -1608,7 +1620,9 @@ private:
             if (slapPitchEnv_ > 0.015f) boreLinMix_ = 1.0f;
             barkTransient_ = std::max(barkTransient_, hitStrength);
             forceCtrlUpdate_ = true;
-            ampEnv_.noteOn();
+            if (!wasHeld) {
+                ampEnv_.noteOn();
+            }
         } else if (ev.isNoteOff()) {
             removeHeld(ev.note());
             if (heldCount_ > 0) {
@@ -2363,6 +2377,8 @@ private:
     int lastSmpSlot_ = 0;
     float smpFadeEnv_ = 1.0f;
     float smpFadeInc_ = 0.01f;
+    float smpExcEnv_ = 0.0f;
+    float smpExcReleaseInc_ = 0.001f;
 
     // Voice & modulation runtime state
     int heldNotes_[kMaxHeld] = {};

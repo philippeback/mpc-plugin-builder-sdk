@@ -123,12 +123,13 @@ def draw_slot_knob(c, strip, nframes, norm, x, y, label, val_text):
     draw_txt(c, x + 118, y + 74, val_text, skin.PAL["ice"], scale=3, align="left")
 
 
-def draw_macro_knob(c, strip, nframes, norm, x, y, label, val_text):
+def draw_macro_knob(c, strip, nframes, norm, x, y, label, val_text, val_color=None):
     idx = max(0, min(nframes - 1, int(round(norm * (nframes - 1)))))
-    kx = x + (278 - 128) // 2
-    draw_txt(c, x + 139, y + 18, label, skin.PAL["silver"], scale=2, align="center")
-    blit_frame(c, strip, idx, nframes, kx, y + 30)
-    draw_txt(c, x + 139, y + 171, val_text, skin.PAL["ice"], scale=2, align="center")
+    sz = strip.w
+    kx = x + (278 - sz) // 2
+    draw_txt(c, x + 139, y + 14, label, skin.PAL["silver"], scale=2, align="center")
+    blit_frame(c, strip, idx, nframes, kx, y + 27)
+    draw_txt(c, x + 139, y + 174, val_text, val_color or skin.PAL["ice"], scale=2, align="center")
 
 
 def main():
@@ -137,7 +138,8 @@ def main():
         name: read_png_canvas(os.path.join(SKINS_DIR, name))
         for name in (
             "bg_main.png", "bg_sculpt.png", "bg_setup.png",
-            "knob_macro_bi.png", "knob_cyan.png", "knob_magenta.png", "knob_trim_bi.png",
+            "euro_macro_0.png", "euro_macro_1.png", "euro_macro_2.png", "euro_macro_3.png",
+            "knob_cyan.png", "knob_magenta.png", "knob_trim_bi.png",
             "meter_comp_gr.png", "meter_duck_gr.png", "gate_pattern.png", "gate_playhead.png", "stut_lamp.png",
             "seg2_on.png", "seg2_off.png",
         )
@@ -161,10 +163,10 @@ def main():
     draw_txt(m, 1186, 196, "-13.5DB", skin.PAL["magenta"], scale=2, align="center")
 
     draw_qlink_focus(m, 13, 246, 1254, 208, slot_x[0], 256, 278, 188)
-    draw_macro_knob(m, imgs["knob_macro_bi.png"], 31, 0.635, slot_x[0], 256, "M:PRES",  "+27%")
-    draw_macro_knob(m, imgs["knob_macro_bi.png"], 31, 0.565, slot_x[1], 256, "M:WIDE",  "+13%")
-    draw_macro_knob(m, imgs["knob_macro_bi.png"], 31, 0.500, slot_x[2], 256, "M:GATE",  "0%")
-    draw_macro_knob(m, imgs["knob_macro_bi.png"], 31, 0.700, slot_x[3], 256, "M:SPACE", "+40%")
+    draw_macro_knob(m, imgs["euro_macro_0.png"], skin.MACRO_FRAMES, 0.635, slot_x[0], 256, "M:PRES",  "+27%", (74, 216, 255, 255))
+    draw_macro_knob(m, imgs["euro_macro_1.png"], skin.MACRO_FRAMES, 0.565, slot_x[1], 256, "M:WIDE",  "+13%", (255, 194, 77, 255))
+    draw_macro_knob(m, imgs["euro_macro_2.png"], skin.MACRO_FRAMES, 0.500, slot_x[2], 256, "M:GATE",  "0%",   (255, 110, 164, 255))
+    draw_macro_knob(m, imgs["euro_macro_3.png"], skin.MACRO_FRAMES, 0.700, slot_x[3], 256, "M:SPACE", "+40%", (120, 240, 255, 255))
 
     draw_slot_knob(m, imgs["knob_magenta.png"],  41, 0.00, slot_x[0], 486, "STUTTER",  "OFF")
     draw_slot_knob(m, imgs["knob_magenta.png"],  41, 0.82, slot_x[1], 486, "DUCKPMP",  "P:64%")
