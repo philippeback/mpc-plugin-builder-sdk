@@ -1,6 +1,7 @@
 # Build outputs (per plugin project)
 build/
 dist/
+logs/
 
 # Locally installed toolchain helpers (zig venv, host_sim binary, docker marker)
 .sdk-tools/
