@@ -371,9 +371,10 @@ def gen_needle_strip(out_dir):
         xm = px + sx * (tip_r - 44.0)
         ym = py - cy * (tip_r - 44.0)
         frame.draw_tapered_line(xm, ym, x1, y1, 2.8, 1.4, (245, 92, 32, 255), soft=0.9)
-        # Subtle pivot dome peeking at bottom center
-        frame.draw_circle(px, fh + 10.0, 34.0, (24, 24, 26, 255), soft=1.5)
-        frame.draw_circle(px, fh + 10.0, 28.0, (54, 54, 58, 255), soft=1.5)
+        # Pivot dome centered on the true needle pivot (px, py) so the needle and its
+        # shadow always emerge cleanly from the hub across the full -45..+45 deg sweep.
+        frame.draw_circle(px, py, 90.0, (24, 24, 26, 255), soft=1.5)
+        frame.draw_circle(px, py, 84.0, (54, 54, 58, 255), soft=1.5)
 
         strip.blit_from(frame, 0, i * fh)
 

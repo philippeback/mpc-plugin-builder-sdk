@@ -46,6 +46,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <random>
 #include <set>
 #include <string>
@@ -993,14 +994,10 @@ static int runState(const std::string& path)
         if (n > 0 && ptr) base.assign((const uint8_t*)ptr, (const uint8_t*)ptr + n);
     }
     const int numParams = e->numParams;
-    char* line = nullptr;
-    size_t cap = 0;
-    ssize_t len;
     int status = 0;
-    // getline needs <stdio.h>; lines can be long (a chunk is a few KB)
-    while ((len = getline(&line, &cap, stdin)) >= 0)
+    std::string text;
+    while (std::getline(std::cin, text))
     {
-        std::string text(line, (size_t)len);
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
         if (text.empty()) continue;
         if (!base.empty()) disp(e, effSetChunk, 0, (VstIntPtr)base.size(), base.data());
@@ -1040,7 +1037,6 @@ static int runState(const std::string& path)
         else { std::fprintf(stderr, "host_sim: unknown state command: %s\n", text.c_str()); status = 1; break; }
         std::fflush(stdout);
     }
-    std::free(line);
     mpcClose(p);
     return status;
 }
